@@ -15,6 +15,46 @@ Item {
   readonly property string home: Quickshell.env("HOME") || ""
   readonly property string pluginDir: Qt.resolvedUrl(".").toString().replace(/^file:\/\//, "").replace(/\/$/, "")
   readonly property string usageDir: (Quickshell.env("XDG_STATE_HOME") || home + "/.local/state") + "/omarchy/agents/usage"
+  readonly property string prefsPath: (Quickshell.env("XDG_STATE_HOME") || home + "/.local/state") + "/omarchy/agents/provider-prefs.json"
+
+  property var providerPrefs: ({})
+  property int prefsRevision: 0
+
+  FileView {
+    id: prefsFile
+    path: root.prefsPath
+    watchChanges: true
+    atomicWrites: true
+    printErrors: false
+    onLoaded: root.loadProviderPrefs(text())
+    onFileChanged: reload()
+  }
+
+  function loadProviderPrefs(raw) {
+    try {
+      var parsed = JSON.parse(String(raw || "{}"))
+      var map = parsed && typeof parsed.providers === "object" && parsed.providers !== null ? parsed.providers : {}
+      var next = {}
+      for (var k in map) {
+        if (typeof map[k] === "boolean") next[k] = map[k]
+      }
+      providerPrefs = next
+    } catch (e) {
+      providerPrefs = ({})
+    }
+    prefsRevision++
+  }
+
+  function setProviderEnabled(id, enabled) {
+    var key = String(id || "")
+    if (key === "") return
+    var next = cloneValue(providerPrefs, ({}))
+    next[key] = !!enabled
+    providerPrefs = next
+    prefsRevision++
+    prefsFile.setText(JSON.stringify({ schemaVersion: 1, providers: next }, null, 2) + "\n")
+    if (enabled) runUpdate("limits", [key])
+  }
 
   // ------------------------------------------------------------- discovery
 
@@ -149,9 +189,19 @@ Item {
     var command = [root.pluginDir + "/update-usage"]
     if (kind === "force") command.push("--force")
     if (kind === "limits") command.push("--limits-only")
+    var excluded = {}
     var providers = settings && settings.providers ? settings.providers : {}
     for (var id in providers) {
-      if (providers[id] && providers[id].enabled === false) command.push("--except", id)
+      if (providers[id] && providers[id].enabled === false && root.providerPrefs[id] !== true) {
+        excluded[id] = true
+        command.push("--except", id)
+      }
+    }
+    for (var prefId in root.providerPrefs) {
+      if (root.providerPrefs[prefId] === false && !excluded[prefId]) {
+        excluded[prefId] = true
+        command.push("--except", prefId)
+      }
     }
     if (agentIds) {
       for (var i = 0; i < agentIds.length; i++) command.push(agentIds[i])
@@ -187,6 +237,7 @@ Item {
   property var enabledProviders: {
     var rev = dataRevision
     var syncRev = syncRevision
+    var prefRev = prefsRevision
     var result = []
     var localIds = {}
     for (var i = 0; i < agents.length; i++) {
@@ -194,26 +245,84 @@ Item {
       if (!record || !record.id) continue
       var id = String(record.id)
       localIds[id] = true
-      if (!providerEnabled(id)) continue
       var display = displayProvider(record)
-      if (providerHasData(display)) result.push(display)
+      if (providerVisibleInPanel(id, display)) result.push(display)
     }
     // An agent that only ever ran on another machine has no local record, but
     // its synced numbers still deserve a tab. Rate limits stay blank — they
     // are per-account and never travel.
     var syncedProviders = syncConfigured() && aggregateData && aggregateData.providers ? aggregateData.providers : {}
     for (var syncedId in syncedProviders) {
-      if (localIds[syncedId] || !providerEnabled(syncedId)) continue
+      if (localIds[syncedId]) continue
       var stats = syncedProviders[syncedId] || {}
       var syncedDisplay = displayProvider({ id: syncedId, name: stats.providerName || syncedId })
-      if (providerHasData(syncedDisplay)) result.push(syncedDisplay)
+      if (providerVisibleInPanel(syncedId, syncedDisplay)) result.push(syncedDisplay)
     }
     return result
   }
 
+  property var allProviders: {
+    var rev = dataRevision
+    var syncRev = syncRevision
+    var prefRev = prefsRevision
+    var result = []
+    var seen = {}
+    for (var i = 0; i < agents.length; i++) {
+      var record = agents[i] ? agents[i].record : null
+      if (!record || !record.id) continue
+      var id = String(record.id)
+      seen[id] = true
+      var display = displayProvider(record)
+      result.push({
+        providerId: id,
+        providerName: display.providerName,
+        tierLabel: display.tierLabel,
+        hasData: providerHasData(display),
+        shown: providerVisibleInPanel(id, display)
+      })
+    }
+    var syncedProviders = syncConfigured() && aggregateData && aggregateData.providers ? aggregateData.providers : {}
+    for (var syncedId in syncedProviders) {
+      if (seen[syncedId]) continue
+      var stats = syncedProviders[syncedId] || {}
+      var syncedDisplay = displayProvider({ id: syncedId, name: stats.providerName || syncedId })
+      result.push({
+        providerId: syncedId,
+        providerName: syncedDisplay.providerName,
+        tierLabel: syncedDisplay.tierLabel,
+        hasData: providerHasData(syncedDisplay),
+        shown: providerVisibleInPanel(syncedId, syncedDisplay)
+      })
+    }
+    result.sort(function(a, b) {
+      var aActive = a.hasData || a.shown ? 0 : 1
+      var bActive = b.hasData || b.shown ? 0 : 1
+      if (aActive !== bActive) return aActive - bActive
+      return a.providerName.localeCompare(b.providerName)
+    })
+    return result
+  }
+
+  readonly property bool hasAnyAvailableProvider: {
+    for (var i = 0; i < allProviders.length; i++) {
+      if (allProviders[i].hasData || allProviders[i].shown) return true
+    }
+    return false
+  }
+
+  function hasExplicitPref(id) {
+    return typeof providerPrefs[id] === "boolean"
+  }
+
   function providerEnabled(id) {
+    if (hasExplicitPref(id)) return providerPrefs[id] === true
     if (!settings || !settings.providers || !settings.providers[id]) return true
     return settings.providers[id].enabled !== false
+  }
+
+  function providerVisibleInPanel(id, display) {
+    if (hasExplicitPref(id)) return providerPrefs[id] === true
+    return providerEnabled(id) && providerHasData(display)
   }
 
   // All-time keeps a quiet day from hiding an agent; today's counts admit a
@@ -222,7 +331,7 @@ Item {
     return numberValue(p.totalPrompts) > 0 || numberValue(p.totalSessions) > 0
       || numberValue(p.activeDays) > 0 || numberValue(p.todayPrompts) > 0
       || numberValue(p.todaySessions) > 0 || (p.limits && p.limits.length > 0)
-      || !!p.balance
+      || !!p.balance || p.ready === true
   }
 
   // A prepaid agent's credit ledger. Like rate limits, the balance is

@@ -32,6 +32,7 @@ Panel {
   readonly property var provider: providers.length > 0 ? providers[providerIndex] : null
 
   property bool cursorActive: false
+  property bool settingsOpen: false
 
   // Countdowns and "updated" read this instead of Date.now() so the
   // panel keeps telling the truth while it sits open.
@@ -62,7 +63,12 @@ Panel {
   }
 
   function launchAgent() {
-    if (root.bar) root.bar.run(root.provider && root.provider.providerId === "antigravity" ? "omarchy-launch-terminal agy" : "omarchy-agent --pick")
+    if (root.bar) {
+      var cmd = "omarchy-agent --pick"
+      if (root.provider && root.provider.providerId === "antigravity") cmd = "omarchy-launch-terminal agy"
+      else if (root.provider && root.provider.providerId === "muse") cmd = "omarchy-launch-terminal muse"
+      root.bar.run(cmd)
+    }
     root.close()
   }
 
@@ -314,13 +320,15 @@ Panel {
   // Nothing to report, nothing in the bar: Bar.qml collapses a slot whose item
   // is invisible, so the icon appears the moment the first scan finds usage and
   // stays away entirely on a machine that has never run either CLI.
-  visible: providers.length > 0
+  visible: providers.length > 0 || usage.hasAnyAvailableProvider
   implicitWidth: button.implicitWidth
   implicitHeight: button.implicitHeight
 
   onProviderIndexChanged: if (panelFlick) panelFlick.contentY = 0
+  onSettingsOpenChanged: if (panelFlick) panelFlick.contentY = 0
   onOpenedChanged: if (opened) {
     cursorActive = false
+    settingsOpen = false
     nowMs = Date.now()
     if (panelFlick) panelFlick.contentY = 0
     usage.refreshLimits()
@@ -405,7 +413,7 @@ Panel {
       anchors.fill: parent
 
       onMoveRequested: function(dx, dy) {
-        if (dx !== 0) {
+        if (dx !== 0 && !root.settingsOpen) {
           root.cursorActive = true
           root.selectProvider(root.providerIndex + dx)
         }
@@ -414,9 +422,15 @@ Panel {
                                            Math.max(0, panelFlick.contentHeight - panelFlick.height))
       }
       onActivateRequested: root.refreshNow()
-      onCloseRequested: root.close()
+      onCloseRequested: {
+        if (root.settingsOpen) root.settingsOpen = false
+        else root.close()
+      }
       onTabRequested: function(direction) { root.switchPanel(direction) }
-      onTextKey: function(t) { if (t === "r" || t === "R") root.refreshNow() }
+      onTextKey: function(t) {
+        if (t === "r" || t === "R") root.refreshNow()
+        else if (t === "s" || t === "S") root.settingsOpen = !root.settingsOpen
+      }
 
       Flickable {
         id: panelFlick
@@ -437,24 +451,40 @@ Panel {
           // ---------- Hero: provider mark · name · plan ----------
           PanelHero {
             id: hero
-            visible: !!root.provider
+            visible: root.settingsOpen || !!root.provider || usage.hasAnyAvailableProvider
             width: parent.width
-            title: root.provider ? root.provider.providerName : ""
-            meta: root.heroMeta(root.provider)
+            title: root.settingsOpen ? "Panel Settings" : (root.provider ? root.provider.providerName : "Agents")
+            meta: root.settingsOpen ? "Show or hide coding agents" : (root.provider ? root.heroMeta(root.provider) : "All agents hidden")
             foreground: root.foreground
             fontFamily: root.fontFamily
             readonly property bool refreshing: usage.refreshing
+            readonly property bool settingsOpen: root.settingsOpen
             function triggerRefresh() { root.refreshNow() }
+            function toggleSettings() { root.settingsOpen = !root.settingsOpen }
 
             trailingControl: Component {
-              PanelActionButton {
-                iconText: "󰑐"
-                tooltipText: hero.refreshing ? "Refreshing…" : "Refresh (R)"
-                enabled: !hero.refreshing
-                foreground: hero.foreground
-                fontFamily: hero.fontFamily
-                bordered: true
-                onClicked: hero.triggerRefresh()
+              Row {
+                spacing: Style.spacing.sm
+
+                PanelActionButton {
+                  iconText: "󰑐"
+                  tooltipText: hero.refreshing ? "Refreshing…" : "Refresh (R)"
+                  enabled: !hero.refreshing
+                  foreground: hero.foreground
+                  fontFamily: hero.fontFamily
+                  bordered: true
+                  onClicked: hero.triggerRefresh()
+                }
+
+                PanelActionButton {
+                  iconText: hero.settingsOpen ? "󰅖" : "󰒓"
+                  tooltipText: hero.settingsOpen ? "Close settings (Esc)" : "Settings (S)"
+                  foreground: hero.foreground
+                  fontFamily: hero.fontFamily
+                  bordered: true
+                  hasCursor: hero.settingsOpen
+                  onClicked: hero.toggleSettings()
+                }
               }
             }
 
@@ -501,10 +531,12 @@ Panel {
           }
 
           Text {
-            visible: root.providers.length === 0
+            visible: !root.settingsOpen && root.providers.length === 0
             width: parent.width
             topPadding: Style.space(24)
-            text: "No AI coding subscriptions found.\nAgents show up here once you've used them."
+            text: usage.hasAnyAvailableProvider
+              ? "All coding agents are hidden.\nClick 󰒓 or press S to choose which agents to show."
+              : "No AI coding subscriptions found.\nAgents show up here once you've used them."
             color: root.dim
             font.family: root.fontFamily
             font.pixelSize: Style.font.body
@@ -512,10 +544,47 @@ Panel {
             wrapMode: Text.WordWrap
           }
 
+          // ---------- Settings ----------
+          PanelSeparator {
+            visible: root.settingsOpen
+            foreground: root.foreground
+          }
+
+          Column {
+            id: settingsSection
+            visible: root.settingsOpen
+            width: parent.width
+            spacing: Style.spacing.md
+
+            PanelSectionHeader {
+              width: parent.width
+              text: "CODING AGENTS"
+              foreground: root.foreground
+              fontFamily: root.fontFamily
+            }
+
+            Repeater {
+              model: usage.allProviders
+
+              Toggle {
+                required property var modelData
+                width: settingsSection.width
+                label: modelData.providerName
+                description: modelData.tierLabel !== ""
+                  ? modelData.tierLabel
+                  : (modelData.hasData ? "Detected" : "No usage yet")
+                checked: modelData.shown
+                foreground: root.foreground
+                fontFamily: root.fontFamily
+                onClicked: usage.setProviderEnabled(modelData.providerId, !modelData.shown)
+              }
+            }
+          }
+
           // ---------- Provider switch ----------
           Row {
             id: providerSwitch
-            visible: root.providers.length > 1
+            visible: !root.settingsOpen && root.providers.length > 1
             width: parent.width
             spacing: Style.spacing.md
 
@@ -550,7 +619,7 @@ Panel {
 
           // ---------- Status ----------
           BorderSurface {
-            visible: !!root.provider && String(root.provider.usageStatusText || "") !== ""
+            visible: !root.settingsOpen && !!root.provider && String(root.provider.usageStatusText || "") !== ""
             width: parent.width
             implicitHeight: statusText.implicitHeight + Style.spacing.xl * 2
             color: root.alpha(root.urgent, 0.10)
@@ -575,13 +644,13 @@ Panel {
 
           // ---------- Balance / limits / quota groups ----------
           PanelSeparator {
-            visible: balanceSection.visible || limitsSection.visible || quotaGroupsSection.visible
+            visible: !root.settingsOpen && (balanceSection.visible || limitsSection.visible || quotaGroupsSection.visible)
             foreground: root.foreground
           }
 
           Column {
             id: balanceSection
-            visible: !!root.balance
+            visible: !root.settingsOpen && !!root.balance
             width: parent.width
             spacing: Style.space(10)
 
@@ -644,7 +713,7 @@ Panel {
 
           Column {
             id: quotaGroupsSection
-            visible: root.quotaGroups.length > 0
+            visible: !root.settingsOpen && root.quotaGroups.length > 0
             width: parent.width
             spacing: Style.space(12)
 
@@ -667,7 +736,7 @@ Panel {
 
           Column {
             id: limitsSection
-            visible: root.quotaGroups.length === 0 && root.limits.length > 0
+            visible: !root.settingsOpen && root.quotaGroups.length === 0 && root.limits.length > 0
             width: parent.width
             spacing: Style.space(10)
 
@@ -696,7 +765,7 @@ Panel {
 
           Column {
             id: usageSection
-            visible: !!root.provider && root.provider.recentDays && root.provider.recentDays.length > 0
+            visible: !root.settingsOpen && !!root.provider && root.provider.recentDays && root.provider.recentDays.length > 0
             width: parent.width
             spacing: Style.spacing.md
 
@@ -735,7 +804,7 @@ Panel {
 
           Column {
             id: modelSection
-            visible: root.quotaGroups.length === 0 && root.models.length > 0
+            visible: !root.settingsOpen && root.quotaGroups.length === 0 && root.models.length > 0
             width: parent.width
             spacing: Style.spacing.md
 
@@ -762,7 +831,7 @@ Panel {
 
           Text {
             textFormat: Text.PlainText
-            visible: text !== ""
+            visible: !root.settingsOpen && text !== ""
             width: parent.width
             topPadding: Style.space(2)
             text: root.footerText()

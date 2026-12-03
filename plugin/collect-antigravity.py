@@ -386,10 +386,7 @@ def normalize_limits(summary, quota, models):
         if not math.isfinite(frac):
             continue
         rt = b.get('resetTime', '')
-        if 'argon' in m_id:
-            k = ('Gemini 4 Argon', rt, round(frac, 5))
-            other_buckets[k] = {'group': 'Gemini 4 Argon', 'fraction': frac, 'resetTime': rt}
-        elif 'gemini' in m_id:
+        if 'gemini' in m_id or 'argon' in m_id or 'orchestrator' in m_id:
             # Group Gemini models sharing the same quota bucket (resetTime + fraction)
             k = (rt, round(frac, 5))
             if k not in gemini_buckets:
@@ -443,19 +440,16 @@ def normalize_limits(summary, quota, models):
 
     def limit_sort_key(entry):
         t = entry['title'].lower()
-        is_argon = 'argon' in t
-        is_gemini = 'gemini' in t and not is_argon
+        is_gemini = 'gemini' in t
         is_3p = 'claude' in t or 'gpt' in t
         is_weekly = 'week' in t or '7-day' in t
         is_daily = 'daily' in t
         if is_gemini:
             priority = 0 if not (is_weekly or is_daily) else (2 if is_weekly else 1)
-        elif is_argon:
-            priority = 3 if not (is_weekly or is_daily) else (5 if is_weekly else 4)
         elif is_3p:
-            priority = 6 if not (is_weekly or is_daily) else (8 if is_weekly else 7)
+            priority = 3 if not (is_weekly or is_daily) else (5 if is_weekly else 4)
         else:
-            priority = 9
+            priority = 6
         return (priority, entry['title'])
 
     limits.sort(key=limit_sort_key)
@@ -502,13 +496,13 @@ def collect_limits_from_agy_cli():
         iso_reset = ''
         reset_str = reset_str.strip()
         if 'T' in reset_str:
-            iso_reset = reset_str
+            iso_reset = '' if reset_str.startswith('1970-') else reset_str
         else:
             try:
                 parts = reset_str.split()
                 if len(parts) >= 2:
                     dt = datetime.strptime(f'{parts[0]} {parts[1]}', '%Y-%m-%d %H:%M')
-                    iso_reset = dt.replace(tzinfo=local_tz).isoformat()
+                    iso_reset = '' if dt.year <= 1970 else dt.replace(tzinfo=local_tz).isoformat()
             except Exception:
                 iso_reset = reset_str
 
@@ -524,9 +518,7 @@ def collect_limits_from_agy_cli():
         else:
             window = label
 
-        if 'argon' in grp_lower or 'argon' in lbl_lower:
-            grp = 'Gemini 4 Argon'
-        elif 'gemini' in grp_lower:
+        if 'gemini' in grp_lower or 'argon' in grp_lower or 'argon' in lbl_lower:
             grp = 'Gemini'
         elif 'claude' in grp_lower or 'gpt' in grp_lower:
             grp = 'Claude and GPT models'
@@ -548,19 +540,16 @@ def collect_limits_from_agy_cli():
 
     def cli_sort_key(entry):
         t = entry['title'].lower()
-        is_argon = 'argon' in t
-        is_gemini = 'gemini' in t and not is_argon
+        is_gemini = 'gemini' in t
         is_3p = 'claude' in t or 'gpt' in t
         is_weekly = 'week' in t or '7-day' in t
         is_daily = 'daily' in t
         if is_gemini:
             priority = 0 if not (is_weekly or is_daily) else (2 if is_weekly else 1)
-        elif is_argon:
-            priority = 3 if not (is_weekly or is_daily) else (5 if is_weekly else 4)
         elif is_3p:
-            priority = 6 if not (is_weekly or is_daily) else (8 if is_weekly else 7)
+            priority = 3 if not (is_weekly or is_daily) else (5 if is_weekly else 4)
         else:
-            priority = 9
+            priority = 6
         return (priority, entry['title'])
 
     limits.sort(key=cli_sort_key)
@@ -650,15 +639,9 @@ def build_quota_groups(limits, day_models, model_usage, today, recent):
     group_defs = [
         {
             'id': 'gemini',
-            'name': 'Gemini (Flash & Pro)',
-            'limit_match': lambda t: 'gemini' in t.lower() and 'argon' not in t.lower(),
-            'model_match': lambda m: 'gemini' in m.lower() and 'argon' not in m.lower()
-        },
-        {
-            'id': 'argon',
-            'name': 'Gemini 4 Argon',
-            'limit_match': lambda t: 'argon' in t.lower(),
-            'model_match': lambda m: 'argon' in m.lower()
+            'name': 'Gemini Models',
+            'limit_match': lambda t: 'gemini' in t.lower() or 'argon' in t.lower(),
+            'model_match': lambda m: 'gemini' in m.lower() or 'argon' in m.lower() or 'orchestrator' in m.lower()
         },
         {
             'id': '3p',
@@ -688,7 +671,7 @@ def build_quota_groups(limits, day_models, model_usage, today, recent):
         for l in limits:
             t = l.get('title', '') or l.get('label', '')
             if gdef['limit_match'](t):
-                window_part = re.sub(r'^(?:Gemini|Gemini 4 Argon|Claude and GPT models)\s*·\s*', '', t)
+                window_part = re.sub(r'^(?:Gemini Models|Gemini|Claude and GPT models)\s*·\s*', '', t)
                 g_limits.append({
                     'label': window_part,
                     'title': window_part,

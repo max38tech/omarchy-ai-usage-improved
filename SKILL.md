@@ -26,7 +26,7 @@ This skill provides complete instructions for autonomous AI coding assistants (A
    - Omarchy forbids user plugins from using the `omarchy.*` prefix.
    - Default to the target machine's current username (`$(whoami).agents`, e.g., `alice.agents`), or ask if they prefer a custom prefix.
 2. **Enabled AI Providers**:
-   - Check which CLIs exist on their machine (`agy`, `claude`, `codex`, `firectl`) and ask which tabs they want enabled (`antigravity`, `claude`, `codex`, `fireworks`).
+   - Check which CLIs exist on their machine (`agy`, `claude`, `codex`, `firectl`, `muse`) and ask which tabs they want enabled (`antigravity`, `claude`, `codex`, `fireworks`, `muse`).
 3. **Refresh Interval**:
    - Background refresh interval in seconds (default: `900` seconds / 15 minutes; range `30`–`3600`).
 4. **Multi-Device Usage Sync *(Optional)***:
@@ -78,6 +78,7 @@ If this repository is cloned locally, run `install.sh` with the user's chosen fl
   --enable-claude true \
   --enable-codex true \
   --enable-fireworks false \
+  --enable-muse true \
   --sync-mode Off \
   --bar-section right \
   --install-skill true \

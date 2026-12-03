@@ -17,6 +17,7 @@ ENABLE_ANTIGRAVITY=""
 ENABLE_CLAUDE=""
 ENABLE_CODEX=""
 ENABLE_FIREWORKS=""
+ENABLE_MUSE=""
 SYNC_MODE=""
 SYNC_DIR=""
 SYNC_FILE_NAME=""
@@ -36,6 +37,7 @@ Options:
   --enable-claude BOOL        Enable Claude Code provider (true|false)
   --enable-codex BOOL         Enable OpenAI Codex provider (true|false)
   --enable-fireworks BOOL     Enable Fireworks AI provider (true|false)
+  --enable-muse BOOL          Enable Muse Code provider (true|false)
   --sync-mode MODE            Multi-device usage sync ('Off' or 'On', default: Off)
   --sync-dir PATH             Folder path for multi-device sync when sync-mode is On
   --sync-file NAME            Optional snapshot filename (default: <hostname>.json)
@@ -78,6 +80,7 @@ while [[ "$#" -gt 0 ]]; do
         --enable-claude) ENABLE_CLAUDE="$(normalize_bool "$2" "true")"; shift ;;
         --enable-codex) ENABLE_CODEX="$(normalize_bool "$2" "true")"; shift ;;
         --enable-fireworks) ENABLE_FIREWORKS="$(normalize_bool "$2" "true")"; shift ;;
+        --enable-muse) ENABLE_MUSE="$(normalize_bool "$2" "true")"; shift ;;
         --sync-mode) SYNC_MODE="$2"; shift ;;
         --sync-dir) SYNC_DIR="$2"; shift ;;
         --sync-file) SYNC_FILE_NAME="$2"; shift ;;
@@ -113,6 +116,10 @@ HAS_FIREWORKS="false"
 if command -v firectl >/dev/null 2>&1 || [[ -n "${FIREWORKS_API_KEY:-}" ]]; then
     HAS_FIREWORKS="true"
 fi
+HAS_MUSE="false"
+if command -v muse >/dev/null 2>&1 || [[ -d "$HOME/.config/muse" ]] || [[ -d "$HOME/.local/share/muse" ]]; then
+    HAS_MUSE="true"
+fi
 
 # 1. Plugin namespace
 if [[ -z "$PLUGIN_USER" ]]; then
@@ -135,7 +142,7 @@ PLUGIN_ID="${PLUGIN_USER}.agents"
 if [[ "$NON_INTERACTIVE" == false ]]; then
     echo ""
     echo "2. Select which AI subscription providers to enable in the panel"
-    echo "   (Detected on this machine: agy=${HAS_AGY}, claude=${HAS_CLAUDE}, codex=${HAS_CODEX}, fireworks=${HAS_FIREWORKS}):"
+    echo "   (Detected on this machine: agy=${HAS_AGY}, claude=${HAS_CLAUDE}, codex=${HAS_CODEX}, fireworks=${HAS_FIREWORKS}, muse=${HAS_MUSE}):"
 fi
 
 if [[ -z "$ENABLE_ANTIGRAVITY" ]]; then
@@ -167,6 +174,14 @@ if [[ -z "$ENABLE_FIREWORKS" ]]; then
         ENABLE_FIREWORKS="true"
     else
         ENABLE_FIREWORKS="$(prompt_yes_no "   - Enable Fireworks AI?" "$HAS_FIREWORKS")"
+    fi
+fi
+
+if [[ -z "$ENABLE_MUSE" ]]; then
+    if [[ "$NON_INTERACTIVE" == true ]]; then
+        ENABLE_MUSE="true"
+    else
+        ENABLE_MUSE="$(prompt_yes_no "   - Enable Muse Code?" "$HAS_MUSE")"
     fi
 fi
 
@@ -274,6 +289,10 @@ cp "$SCRIPT_DIR/plugin/Panel.qml" "$TARGET_PLUGIN_DIR/"
 cp "$SCRIPT_DIR/plugin/ANTIGRAVITY.md" "$TARGET_PLUGIN_DIR/"
 cp "$SCRIPT_DIR/plugin/update-usage" "$TARGET_PLUGIN_DIR/"
 cp "$SCRIPT_DIR/plugin/collect-antigravity.py" "$TARGET_PLUGIN_DIR/"
+if [[ -f "$SCRIPT_DIR/plugin/collect-codex.py" ]]; then
+    cp "$SCRIPT_DIR/plugin/collect-codex.py" "$TARGET_PLUGIN_DIR/"
+    chmod +x "$TARGET_PLUGIN_DIR/collect-codex.py"
+fi
 cp "$SCRIPT_DIR/plugin/assets/"* "$TARGET_PLUGIN_DIR/assets/"
 chmod +x "$TARGET_PLUGIN_DIR/update-usage" "$TARGET_PLUGIN_DIR/collect-antigravity.py"
 
@@ -284,6 +303,7 @@ sed \
     -e "s|{{ENABLE_CLAUDE}}|$ENABLE_CLAUDE|g" \
     -e "s|{{ENABLE_CODEX}}|$ENABLE_CODEX|g" \
     -e "s|{{ENABLE_FIREWORKS}}|$ENABLE_FIREWORKS|g" \
+    -e "s|{{ENABLE_MUSE}}|$ENABLE_MUSE|g" \
     -e "s|{{REFRESH_INTERVAL}}|$REFRESH_INTERVAL|g" \
     -e "s|{{SYNC_MODE}}|$SYNC_MODE|g" \
     -e "s|{{SYNC_DIR}}|$SYNC_DIR|g" \
