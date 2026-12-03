@@ -330,7 +330,7 @@ def access_token(force_refresh=False):
     return value
 
 
-def normalize_limits(summary, models):
+def normalize_limits(summary, quota, models):
     limits = []
     seen = set()
     groups = summary.get('groups') or []
@@ -352,6 +352,8 @@ def normalize_limits(summary, models):
             title = 'Session (5-hour)'
         elif 'week' in title.lower() or 'week' in window.lower():
             title = 'Weekly'
+        elif 'day' in title.lower() or 'daily' in title.lower():
+            title = 'Daily'
         elif window and window.lower() not in title.lower():
             title += ' · ' + window
         if group and group.lower() not in title.lower():
@@ -360,21 +362,90 @@ def normalize_limits(summary, models):
         if key in seen:
             continue
         seen.add(key)
-        limits.append({'label': title, 'title': title, 'percent': max(0, min(1, 1 - fraction)),
+        limits.append({'label': title, 'title': title, 'percent': max(0.0, min(1.0, 1.0 - fraction)),
                        'resetsAt': bucket.get('resetTime', '')})
-    if not limits:
-        # Older servers expose model-scoped quota meters rather than a summary.
-        for model_id, model in (models.get('models') or {}).items():
-            quota = model.get('quotaInfo') or {}
-            if model.get('disabled') or 'remainingFraction' not in quota:
-                continue
-            fraction = float(quota['remainingFraction'])
-            if math.isfinite(fraction):
-                name = model.get('displayName') or model_id
-                limits.append({'label': name, 'title': name,
-                               'percent': max(0, min(1, 1 - fraction)),
-                               'resetsAt': quota.get('resetTime', '')})
-    limits.sort(key=lambda entry: ('weekly' in entry['title'].lower(), entry['title']))
+
+    # Also inspect model-level quota buckets from retrieveUserQuota and fetchAvailableModels.
+    # First-party Gemini models are reported here rather than in retrieveUserQuotaSummary.
+    all_buckets = list(quota.get('buckets') or [])
+    if not all_buckets and models.get('models'):
+        for m_id, m in models['models'].items():
+            qinfo = m.get('quotaInfo') or {}
+            if 'remainingFraction' in qinfo:
+                all_buckets.append({'modelId': m_id, 'remainingFraction': qinfo['remainingFraction'],
+                                    'resetTime': qinfo.get('resetTime', '')})
+
+    gemini_buckets = {}
+    other_buckets = {}
+    for b in all_buckets:
+        m_id = str(b.get('modelId') or '').lower()
+        if 'remainingFraction' not in b or b.get('disabled'):
+            continue
+        frac = float(b['remainingFraction'])
+        if not math.isfinite(frac):
+            continue
+        rt = b.get('resetTime', '')
+        if 'gemini' in m_id:
+            # Group Gemini models sharing the same quota bucket (resetTime + fraction)
+            k = (rt, round(frac, 5))
+            if k not in gemini_buckets:
+                gemini_buckets[k] = {'fraction': frac, 'resetTime': rt}
+        else:
+            # If 3p models weren't covered by summary groups, capture them
+            if not any('claude' in l['title'].lower() or 'gpt' in l['title'].lower() for l in limits):
+                if 'claude' in m_id or 'gpt' in m_id:
+                    k = ('Claude and GPT models', rt, round(frac, 5))
+                    other_buckets[k] = {'group': 'Claude and GPT models', 'fraction': frac, 'resetTime': rt}
+                elif m_id not in ('chat_20706', 'chat_23310') and not m_id.startswith('tab_'):
+                    name = models.get('models', {}).get(b.get('modelId', ''), {}).get('displayName') or b.get('modelId')
+                    if name:
+                        k = (name, rt, round(frac, 5))
+                        other_buckets[k] = {'group': name, 'fraction': frac, 'resetTime': rt}
+
+    def infer_window_title(rt):
+        if not rt:
+            return 'Session (5-hour)'
+        try:
+            dt_reset = datetime.fromisoformat(rt.replace('Z', '+00:00'))
+            now = datetime.now(timezone.utc)
+            diff_hours = (dt_reset - now).total_seconds() / 3600.0
+            if diff_hours > 24:
+                return 'Weekly'
+            if diff_hours > 5.5:
+                return 'Daily'
+            return 'Session (5-hour)'
+        except Exception:
+            return 'Session (5-hour)'
+
+    for (rt, _), data in gemini_buckets.items():
+        frac = data['fraction']
+        w_title = infer_window_title(rt)
+        title = f'Gemini · {w_title}'
+        key = ('gemini', rt)
+        if key not in seen:
+            seen.add(key)
+            limits.append({'label': title, 'title': title, 'percent': max(0.0, min(1.0, 1.0 - frac)),
+                           'resetsAt': data['resetTime']})
+
+    for (grp, rt, _), data in other_buckets.items():
+        frac = data['fraction']
+        w_title = infer_window_title(rt)
+        title = f'{grp} · {w_title}'
+        key = (grp, rt)
+        if key not in seen:
+            seen.add(key)
+            limits.append({'label': title, 'title': title, 'percent': max(0.0, min(1.0, 1.0 - frac)),
+                           'resetsAt': data['resetTime']})
+
+    def limit_sort_key(entry):
+        t = entry['title'].lower()
+        is_gemini = 'gemini' in t
+        is_weekly = 'week' in t or '7-day' in t
+        is_daily = 'daily' in t
+        priority = (0 if is_gemini else 3) + (2 if is_weekly else (1 if is_daily else 0))
+        return (priority, entry['title'])
+
+    limits.sort(key=limit_sort_key)
     return limits
 
 
@@ -400,22 +471,27 @@ def collect_account():
             pass
     body = {'project': project} if project else {}
     tier = load.get('paidTier') or load.get('currentTier') or {}
-    model_body = dict(body)
-    if tier.get('id'):
-        model_body['entitlement'] = {'userTier': tier['id']}
     errors = []
-    with ThreadPoolExecutor(max_workers=2) as pool:
-        futures = [pool.submit(account_request, host, 'retrieveUserQuotaSummary', token, body),
-                   pool.submit(account_request, host, 'fetchAvailableModels', token, model_body)]
-        responses = []
-        for future in futures:
-            try:
-                responses.append(future.result())
-            except AccountError as error:
-                responses.append({})
-                errors.append(str(error))
-    summary, models = responses
-    limits = normalize_limits(summary, models)
+    with ThreadPoolExecutor(max_workers=3) as pool:
+        f_summary = pool.submit(account_request, host, 'retrieveUserQuotaSummary', token, body)
+        f_quota = pool.submit(account_request, host, 'retrieveUserQuota', token, body)
+        f_models = pool.submit(account_request, host, 'fetchAvailableModels', token, body)
+
+        summary, quota, models = {}, {}, {}
+        try:
+            summary = f_summary.result()
+        except AccountError as error:
+            errors.append(str(error))
+        try:
+            quota = f_quota.result()
+        except AccountError as error:
+            errors.append(str(error))
+        try:
+            models = f_models.result()
+        except AccountError as error:
+            errors.append(str(error))
+
+    limits = normalize_limits(summary, quota, models)
     if not limits:
         raise AccountError('; '.join(errors) or 'The account returned no quota meters.')
     return {'limits': limits, 'tierLabel': tier.get('name') or tier.get('id') or load.get('g1Tier', ''),

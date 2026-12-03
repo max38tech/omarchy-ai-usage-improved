@@ -82,6 +82,7 @@ Panel {
     var text = String(label || "").toLowerCase()
     if (text.indexOf("month") >= 0 || text.indexOf("30-day") >= 0) return 30 * 24 * 3600 * 1000
     if (windowIsLong(text)) return 7 * 24 * 3600 * 1000
+    if (text.indexOf("day") >= 0 || text.indexOf("daily") >= 0) return 24 * 3600 * 1000
     var hours = text.match(/(\d+)\s*-?\s*h(?:our)?\b/)
     if (hours) return Number(hours[1]) * 3600 * 1000
     var minutes = text.match(/(\d+)\s*-?\s*m(?:in(?:ute)?s?)?\b/)
@@ -93,6 +94,7 @@ Panel {
     var text = String(label || "").toLowerCase()
     if (text.indexOf("month") >= 0) return "Monthly"
     if (windowIsLong(text)) return "Weekly"
+    if (text.indexOf("day") >= 0 || text.indexOf("daily") >= 0) return "Daily"
     if (text.indexOf("session") >= 0 || windowSpanMs(label) > 0) return "Session"
     var plain = String(label || "").replace(/\s*\(.*\)\s*/, "").trim()
     return plain === "" ? "Limit" : plain
@@ -344,6 +346,17 @@ Panel {
     bar: root.bar
     text: "󱚣"
     active: root.alarming
+    tooltipText: {
+      if (!root.provider) return ""
+      var str = root.provider.providerName
+      if (root.headline) {
+        var left = Math.max(0, Math.min(100, Math.round((1 - root.headline.percent) * 100)))
+        str += " · " + root.headline.title + ": " + left + "% left"
+        var ms = root.resetMsFor(root.headline)
+        if (ms > 0) str += " (" + root.formatDuration(ms) + ")"
+      }
+      return str
+    }
     onPressed: function(buttonCode) {
       if (buttonCode === Qt.RightButton) root.launchAgent()
       else if (buttonCode === Qt.MiddleButton) root.selectProvider(root.providerIndex + 1)
@@ -771,12 +784,36 @@ Panel {
       textFormat: Text.PlainText
       width: parent.width
       text: {
+        if (!limitRow.window) return ""
+        var leftPercent = Math.max(0, Math.min(100, Math.round((1 - limitRow.window.percent) * 100)))
         var remainingMs = root.resetMsFor(limitRow.window)
-        return remainingMs > 0 ? "Resets in " + root.formatDuration(remainingMs) : ""
+        var leftText = leftPercent + "% left"
+        return remainingMs > 0 ? leftText + " · Resets in " + root.formatDuration(remainingMs) : leftText
       }
       color: root.dim
       font.family: root.fontFamily
       font.pixelSize: Style.font.caption
+    }
+
+    MouseArea {
+      id: limitHover
+      anchors.fill: parent
+      hoverEnabled: true
+      acceptedButtons: Qt.NoButton
+    }
+
+    PanelToolTip {
+      visible: limitHover.containsMouse && !!limitRow.window
+      text: {
+        if (!limitRow.window) return ""
+        var leftPercent = Math.max(0, Math.min(100, Math.round((1 - limitRow.window.percent) * 100)))
+        var usedPercent = Math.max(0, Math.min(100, Math.round(limitRow.window.percent * 100)))
+        var remainingMs = root.resetMsFor(limitRow.window)
+        var msg = limitRow.window.title + ": " + leftPercent + "% left (" + usedPercent + "% used)"
+        if (remainingMs > 0) msg += " · Resets in " + root.formatDuration(remainingMs)
+        return msg
+      }
+      fontFamily: root.fontFamily
     }
   }
 

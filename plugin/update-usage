@@ -1,6 +1,6 @@
 #!/bin/bash
 # Preserve stock refresh behavior, auto-refresh expired Claude Code OAuth tokens
-# when a valid refresh token exists, and add the user-owned Antigravity collector.
+# when a valid refresh token exists, and use the improved Antigravity and Codex collectors.
 export PATH="$PATH:$HOME/.local/share/mise/shims:$HOME/.local/bin"
 
 orig_args=("$@")
@@ -8,11 +8,13 @@ only=()
 flags=()
 skip_antigravity=0
 skip_claude=0
+skip_codex=0
 while (( $# )); do
   case "$1" in
     --except)
       [[ ${2:-} == antigravity ]] && skip_antigravity=1
       [[ ${2:-} == claude ]] && skip_claude=1
+      [[ ${2:-} == codex ]] && skip_codex=1
       shift
       ;;
     --force|--limits-only) flags+=("$1") ;;
@@ -37,10 +39,28 @@ if (( ! skip_claude )); then
 fi
 
 status=0
-omarchy-agent-usage-update "${orig_args[@]}" || status=$?
+# Always exclude codex from stock updater so our improved collector handles it cleanly
+omarchy-agent-usage-update --except codex "${orig_args[@]}" || status=$?
+
+plugin_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+usage_dir="${XDG_STATE_HOME:-$HOME/.local/state}/omarchy/agents/usage"
+mkdir -p "$usage_dir"
+
+if (( ! skip_codex )); then
+  if (( ${#only[@]} == 0 )) || [[ " ${only[*]} " == *" codex "* ]]; then
+    if record=$("$plugin_dir/collect-codex.py" "${flags[@]}") && [[ -n $record ]] && jq -e . >/dev/null 2>&1 <<<"$record"; then
+      tmp=$(mktemp "$usage_dir/.codex.XXXXXX")
+      printf '%s\n' "$record" >"$tmp"
+      mv "$tmp" "$usage_dir/codex.json"
+    else
+      status=1
+    fi
+  fi
+fi
+
 if (( ! skip_antigravity )); then
   if (( ${#only[@]} == 0 )) || [[ " ${only[*]} " == *" antigravity "* ]]; then
-    "$(dirname "$0")/collect-antigravity.py" "${flags[@]}" >/dev/null || status=$?
+    "$plugin_dir/collect-antigravity.py" "${flags[@]}" >/dev/null || status=$?
   fi
 fi
 exit "$status"
