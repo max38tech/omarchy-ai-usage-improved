@@ -385,7 +385,10 @@ def normalize_limits(summary, quota, models):
         if not math.isfinite(frac):
             continue
         rt = b.get('resetTime', '')
-        if 'gemini' in m_id:
+        if 'argon' in m_id:
+            k = ('Gemini 4 Argon', rt, round(frac, 5))
+            other_buckets[k] = {'group': 'Gemini 4 Argon', 'fraction': frac, 'resetTime': rt}
+        elif 'gemini' in m_id:
             # Group Gemini models sharing the same quota bucket (resetTime + fraction)
             k = (rt, round(frac, 5))
             if k not in gemini_buckets:
@@ -439,28 +442,164 @@ def normalize_limits(summary, quota, models):
 
     def limit_sort_key(entry):
         t = entry['title'].lower()
-        is_gemini = 'gemini' in t
+        is_argon = 'argon' in t
+        is_gemini = 'gemini' in t and not is_argon
+        is_3p = 'claude' in t or 'gpt' in t
         is_weekly = 'week' in t or '7-day' in t
         is_daily = 'daily' in t
-        priority = (0 if is_gemini else 3) + (2 if is_weekly else (1 if is_daily else 0))
+        if is_gemini:
+            priority = 0 if not (is_weekly or is_daily) else (2 if is_weekly else 1)
+        elif is_argon:
+            priority = 3 if not (is_weekly or is_daily) else (5 if is_weekly else 4)
+        elif is_3p:
+            priority = 6 if not (is_weekly or is_daily) else (8 if is_weekly else 7)
+        else:
+            priority = 9
         return (priority, entry['title'])
 
     limits.sort(key=limit_sort_key)
     return limits
 
 
-def collect_account():
-    token = access_token()
-    host = account_host()
+def collect_limits_from_agy_cli():
+    agy = shutil.which('agy') or str(HOME / '.local/bin/agy')
     try:
-        load = account_request(host, 'loadCodeAssist', token,
-                               {'metadata': {'ideType': 'ANTIGRAVITY', 'platform': 'LINUX_AMD64'}})
-    except AccountError as error:
-        if 'HTTP 401' not in str(error):
-            raise
-        token = access_token(force_refresh=True)
-        load = account_request(host, 'loadCodeAssist', token,
-                               {'metadata': {'ideType': 'ANTIGRAVITY', 'platform': 'LINUX_AMD64'}})
+        proc = subprocess.run(
+            [agy, '--print', '/usage'],
+            stdin=subprocess.DEVNULL,
+            capture_output=True,
+            text=True,
+            timeout=15,
+            check=False
+        )
+    except (OSError, subprocess.TimeoutExpired):
+        return None
+
+    if proc.returncode != 0 or not proc.stdout.strip():
+        return None
+
+    pattern_tsv = re.compile(r'^([^\t]+)\t([^\t]+)\t(\d+)%\t([^\t]+)$')
+    pattern_spaces = re.compile(r'^(.*?)\s{2,}(.*?)\s{2,}(\d+)%\s{2,}(.*)$')
+    limits = []
+    seen = set()
+    local_tz = datetime.now().astimezone().tzinfo
+
+    for line in proc.stdout.splitlines():
+        line = line.strip()
+        if not line or line.lower().startswith('quota:'):
+            continue
+        m = pattern_tsv.match(line) or pattern_spaces.match(line)
+        if not m:
+            continue
+        group, label, pct_str, reset_str = m.groups()
+        try:
+            pct_left = int(pct_str)
+        except ValueError:
+            continue
+        pct_used = max(0.0, min(1.0, (100 - pct_left) / 100.0))
+
+        iso_reset = ''
+        reset_str = reset_str.strip()
+        if 'T' in reset_str:
+            iso_reset = reset_str
+        else:
+            try:
+                parts = reset_str.split()
+                if len(parts) >= 2:
+                    dt = datetime.strptime(f'{parts[0]} {parts[1]}', '%Y-%m-%d %H:%M')
+                    iso_reset = dt.replace(tzinfo=local_tz).isoformat()
+            except Exception:
+                iso_reset = reset_str
+
+        grp_lower = group.lower()
+        lbl_lower = label.lower()
+
+        if 'week' in lbl_lower:
+            window = 'Weekly'
+        elif 'five hour' in lbl_lower or '5h' in lbl_lower or 'session' in lbl_lower:
+            window = 'Session (5-hour)'
+        elif 'day' in lbl_lower or 'daily' in lbl_lower:
+            window = 'Daily'
+        else:
+            window = label
+
+        if 'argon' in grp_lower or 'argon' in lbl_lower:
+            grp = 'Gemini 4 Argon'
+        elif 'gemini' in grp_lower:
+            grp = 'Gemini'
+        elif 'claude' in grp_lower or 'gpt' in grp_lower:
+            grp = 'Claude and GPT models'
+        else:
+            grp = group
+
+        title = f'{grp} · {window}'
+        if title not in seen:
+            seen.add(title)
+            limits.append({
+                'label': title,
+                'title': title,
+                'percent': pct_used,
+                'resetsAt': iso_reset
+            })
+
+    if not limits:
+        return None
+
+    def cli_sort_key(entry):
+        t = entry['title'].lower()
+        is_argon = 'argon' in t
+        is_gemini = 'gemini' in t and not is_argon
+        is_3p = 'claude' in t or 'gpt' in t
+        is_weekly = 'week' in t or '7-day' in t
+        is_daily = 'daily' in t
+        if is_gemini:
+            priority = 0 if not (is_weekly or is_daily) else (2 if is_weekly else 1)
+        elif is_argon:
+            priority = 3 if not (is_weekly or is_daily) else (5 if is_weekly else 4)
+        elif is_3p:
+            priority = 6 if not (is_weekly or is_daily) else (8 if is_weekly else 7)
+        else:
+            priority = 9
+        return (priority, entry['title'])
+
+    limits.sort(key=cli_sort_key)
+    return limits
+
+
+def collect_account():
+    # Attempt agy CLI usage report concurrently with account metadata
+    with ThreadPoolExecutor(max_workers=2) as init_pool:
+        f_cli = init_pool.submit(collect_limits_from_agy_cli)
+
+        token = access_token()
+        host = account_host()
+        load = {}
+        try:
+            load = account_request(host, 'loadCodeAssist', token,
+                                   {'metadata': {'ideType': 'ANTIGRAVITY', 'platform': 'LINUX_AMD64'}})
+        except AccountError as error:
+            if 'HTTP 401' in str(error):
+                try:
+                    token = access_token(force_refresh=True)
+                    load = account_request(host, 'loadCodeAssist', token,
+                                           {'metadata': {'ideType': 'ANTIGRAVITY', 'platform': 'LINUX_AMD64'}})
+                except AccountError:
+                    pass
+
+    tier = load.get('paidTier') or load.get('currentTier') or {}
+    tier_label = tier.get('name') or tier.get('id') or load.get('g1Tier', '')
+
+    cli_limits = None
+    try:
+        cli_limits = f_cli.result()
+    except Exception:
+        pass
+
+    if cli_limits:
+        return {'limits': cli_limits, 'tierLabel': tier_label,
+                'usageStatusText': '', 'authHelpText': '', 'retryAdvised': False,
+                'limitsUpdatedAt': datetime.now(timezone.utc).isoformat()}
+
     project = load.get('cloudaicompanionProject') or ''
     if isinstance(project, dict):
         project = project.get('id', '')
@@ -470,7 +609,6 @@ def collect_account():
         except OSError:
             pass
     body = {'project': project} if project else {}
-    tier = load.get('paidTier') or load.get('currentTier') or {}
     errors = []
     with ThreadPoolExecutor(max_workers=3) as pool:
         f_summary = pool.submit(account_request, host, 'retrieveUserQuotaSummary', token, body)
@@ -494,7 +632,7 @@ def collect_account():
     limits = normalize_limits(summary, quota, models)
     if not limits:
         raise AccountError('; '.join(errors) or 'The account returned no quota meters.')
-    return {'limits': limits, 'tierLabel': tier.get('name') or tier.get('id') or load.get('g1Tier', ''),
+    return {'limits': limits, 'tierLabel': tier_label,
             'usageStatusText': '', 'authHelpText': '', 'retryAdvised': False,
             'limitsUpdatedAt': datetime.now(timezone.utc).isoformat()}
 

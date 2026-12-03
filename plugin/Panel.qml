@@ -349,7 +349,19 @@ Panel {
     tooltipText: {
       if (!root.provider) return ""
       var str = root.provider.providerName
-      if (root.headline) {
+      if (root.limits && root.limits.length > 0) {
+        var parts = []
+        for (var i = 0; i < root.limits.length; i++) {
+          var lim = root.limits[i]
+          var left = Math.max(0, Math.min(100, Math.round((1 - lim.percent) * 100)))
+          var shortTitle = lim.title.replace(" · ", " ").replace("Session (5-hour)", "5h").replace("Weekly", "Wk").replace("Claude and GPT models", "Claude/GPT")
+          var part = shortTitle + ": " + left + "%"
+          var ms = root.resetMsFor(lim)
+          if (ms > 0 && ms < 24 * 3600 * 1000) part += " (" + root.formatDuration(ms) + ")"
+          parts.push(part)
+        }
+        str += " · " + parts.join(" · ")
+      } else if (root.headline) {
         var left = Math.max(0, Math.min(100, Math.round((1 - root.headline.percent) * 100)))
         str += " · " + root.headline.title + ": " + left + "% left"
         var ms = root.resetMsFor(root.headline)
