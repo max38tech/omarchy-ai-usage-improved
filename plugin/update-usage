@@ -39,8 +39,8 @@ if (( ! skip_claude )); then
 fi
 
 status=0
-# Always exclude codex from stock updater so our improved collector handles it cleanly
-omarchy-agent-usage-update --except codex "${orig_args[@]}" || status=$?
+# Always exclude codex, agy, hermes, and claude from stock updater so our improved collectors handle them cleanly
+omarchy-agent-usage-update --except codex --except agy --except hermes --except claude "${orig_args[@]}" || status=$?
 
 plugin_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 usage_dir="${XDG_STATE_HOME:-$HOME/.local/state}/omarchy/agents/usage"

@@ -39,6 +39,7 @@ Panel {
 
   readonly property var limits: limitWindows(provider)
   readonly property var models: modelRows(provider)
+  readonly property var quotaGroups: provider && provider.quotaGroups ? provider.quotaGroups : []
   readonly property var headline: bindingWindow(provider)
   readonly property var balance: provider ? (provider.balance || null) : null
   // A prepaid account runs low the way a subscription window fills up: the
@@ -122,6 +123,17 @@ Panel {
       var entry = list[i] || {}
       var percent = Number(entry.percent)
       if (percent >= 0) out.push(limitWindow(entry.label, percent, entry.resetsAt, entry.title))
+    }
+    return out
+  }
+
+  function groupLimits(grp) {
+    if (!grp || !grp.limits) return []
+    var out = []
+    for (var i = 0; i < grp.limits.length; i++) {
+      var entry = grp.limits[i] || {}
+      var percent = Number(entry.percent)
+      if (percent >= 0) out.push(limitWindow(entry.label, percent, entry.resetsAt || entry.resetAt, entry.title))
     }
     return out
   }
@@ -561,9 +573,9 @@ Panel {
             }
           }
 
-          // ---------- Balance / limits ----------
+          // ---------- Balance / limits / quota groups ----------
           PanelSeparator {
-            visible: balanceSection.visible || limitsSection.visible
+            visible: balanceSection.visible || limitsSection.visible || quotaGroupsSection.visible
             foreground: root.foreground
           }
 
@@ -631,8 +643,31 @@ Panel {
           }
 
           Column {
+            id: quotaGroupsSection
+            visible: root.quotaGroups.length > 0
+            width: parent.width
+            spacing: Style.space(12)
+
+            PanelSectionHeader {
+              text: "QUOTAS & MODEL USAGE"
+              foreground: root.foreground
+              fontFamily: root.fontFamily
+            }
+
+            Repeater {
+              model: root.quotaGroups
+
+              QuotaGroupCard {
+                required property var modelData
+                width: quotaGroupsSection.width
+                groupData: modelData
+              }
+            }
+          }
+
+          Column {
             id: limitsSection
-            visible: root.limits.length > 0
+            visible: root.quotaGroups.length === 0 && root.limits.length > 0
             width: parent.width
             spacing: Style.space(10)
 
@@ -700,7 +735,7 @@ Panel {
 
           Column {
             id: modelSection
-            visible: root.models.length > 0
+            visible: root.quotaGroups.length === 0 && root.models.length > 0
             width: parent.width
             spacing: Style.spacing.md
 
@@ -742,69 +777,164 @@ Panel {
     }
   }
 
+  // A quota group card: group header with token badges, quota limit meters, and model list.
+  component QuotaGroupCard: Rectangle {
+    id: groupCard
+    property var groupData: null
+
+    width: parent.width
+    implicitHeight: cardContent.implicitHeight + Style.space(20)
+    radius: Style.cornerRadius
+    color: root.alpha(root.foreground, 0.04)
+    border.width: 1
+    border.color: root.alpha(root.foreground, 0.08)
+
+    readonly property var groupLimitsList: root.groupLimits(groupData)
+
+    Column {
+      id: cardContent
+      x: Style.space(10)
+      y: Style.space(10)
+      width: parent.width - Style.space(20)
+      spacing: Style.space(8)
+
+      Item {
+        width: parent.width
+        implicitHeight: Math.max(grpTitle.implicitHeight, grpTokenBadge.implicitHeight)
+
+        Text {
+          id: grpTitle
+          textFormat: Text.PlainText
+          text: groupCard.groupData ? groupCard.groupData.name : ""
+          color: root.foreground
+          font.family: root.fontFamily
+          font.pixelSize: Style.font.bodySmall
+          font.bold: true
+          anchors.left: parent.left
+          anchors.verticalCenter: parent.verticalCenter
+        }
+
+        Text {
+          id: grpTokenBadge
+          textFormat: Text.PlainText
+          text: {
+            if (!groupCard.groupData) return ""
+            var today = Number(groupCard.groupData.todayTokens || 0)
+            var week = Number(groupCard.groupData.weekTokens || 0)
+            var total = Number(groupCard.groupData.totalTokens || 0)
+            if (today > 0) return "Today " + usage.formatTokenCount(today) + " · 7d " + usage.formatTokenCount(week)
+            if (week > 0) return "7d " + usage.formatTokenCount(week) + " · Total " + usage.formatTokenCount(total)
+            if (total > 0) return "Total " + usage.formatTokenCount(total)
+            return "0 tokens"
+          }
+          color: root.dim
+          font.family: root.fontFamily
+          font.pixelSize: Style.font.caption
+          anchors.right: parent.right
+          anchors.verticalCenter: parent.verticalCenter
+        }
+      }
+
+      Repeater {
+        model: groupCard.groupLimitsList
+
+        LimitRow {
+          required property var modelData
+          width: cardContent.width
+          window: modelData
+        }
+      }
+
+      Text {
+        textFormat: Text.PlainText
+        width: parent.width
+        visible: text !== ""
+        text: {
+          if (!groupCard.groupData || !groupCard.groupData.models || groupCard.groupData.models.length === 0) return ""
+          var items = []
+          for (var i = 0; i < groupCard.groupData.models.length && i < 3; i++) {
+            var m = groupCard.groupData.models[i]
+            items.push(m.name + ": " + usage.formatTokenCount(m.total))
+          }
+          return items.join(" · ")
+        }
+        color: root.alpha(root.foreground, 0.45)
+        font.family: root.fontFamily
+        font.pixelSize: Style.font.caption
+        elide: Text.ElideRight
+      }
+    }
+  }
+
   // A limit window: label and percentage, meter, and reset countdown.
-  component LimitRow: Column {
+  component LimitRow: Item {
     id: limitRow
     property var window: null
 
     readonly property bool alarming: window && window.percent >= 0.9
 
-    spacing: Style.space(6)
+    implicitHeight: limitCol.implicitHeight
 
-    Item {
+    Column {
+      id: limitCol
       width: parent.width
-      implicitHeight: Math.max(limitLabel.implicitHeight, limitValue.implicitHeight)
+      spacing: Style.space(6)
 
-      Text {
-        id: limitLabel
-        textFormat: Text.PlainText
-        // A model-scoped window is titled after its model, and those names run
-        // long enough to reach the percentage, so the title gives way first.
-        text: limitRow.window ? limitRow.window.title : ""
-        color: root.foreground
-        font.family: root.fontFamily
-        font.pixelSize: Style.font.body
-        elide: Text.ElideRight
-        anchors.left: parent.left
-        anchors.right: limitValue.left
-        anchors.rightMargin: Style.spacing.sm
-        anchors.verticalCenter: parent.verticalCenter
+      Item {
+        width: parent.width
+        implicitHeight: Math.max(limitLabel.implicitHeight, limitValue.implicitHeight)
+
+        Text {
+          id: limitLabel
+          textFormat: Text.PlainText
+          // A model-scoped window is titled after its model, and those names run
+          // long enough to reach the percentage, so the title gives way first.
+          text: limitRow.window ? limitRow.window.title : ""
+          color: root.foreground
+          font.family: root.fontFamily
+          font.pixelSize: Style.font.body
+          elide: Text.ElideRight
+          anchors.left: parent.left
+          anchors.right: limitValue.left
+          anchors.rightMargin: Style.spacing.sm
+          anchors.verticalCenter: parent.verticalCenter
+        }
+
+        Text {
+          id: limitValue
+          textFormat: Text.PlainText
+          text: limitRow.window && limitRow.window.percent >= 0
+            ? Math.round(limitRow.window.percent * 100) + "%"
+            : "—"
+          color: limitRow.alarming ? root.urgent : root.foreground
+          font.family: root.fontFamily
+          font.pixelSize: Style.font.caption
+          anchors.right: parent.right
+          anchors.verticalCenter: parent.verticalCenter
+        }
+      }
+
+      Meter {
+        width: parent.width
+        value: limitRow.window ? limitRow.window.percent : -1
+        alarming: limitRow.alarming
       }
 
       Text {
-        id: limitValue
+        id: resetText
         textFormat: Text.PlainText
-        text: limitRow.window && limitRow.window.percent >= 0
-          ? Math.round(limitRow.window.percent * 100) + "%"
-          : "—"
-        color: limitRow.alarming ? root.urgent : root.foreground
+        width: parent.width
+        text: {
+          if (!limitRow.window) return ""
+          var leftPercent = Math.max(0, Math.min(100, Math.round((1 - limitRow.window.percent) * 100)))
+          var remainingMs = root.resetMsFor(limitRow.window)
+          var leftText = leftPercent + "% left"
+          return remainingMs > 0 ? leftText + " · Resets in " + root.formatDuration(remainingMs) : leftText
+        }
+        color: root.dim
         font.family: root.fontFamily
         font.pixelSize: Style.font.caption
-        anchors.right: parent.right
-        anchors.verticalCenter: parent.verticalCenter
       }
-    }
-
-    Meter {
-      width: parent.width
-      value: limitRow.window ? limitRow.window.percent : -1
-      alarming: limitRow.alarming
-    }
-
-    Text {
-      id: resetText
-      textFormat: Text.PlainText
-      width: parent.width
-      text: {
-        if (!limitRow.window) return ""
-        var leftPercent = Math.max(0, Math.min(100, Math.round((1 - limitRow.window.percent) * 100)))
-        var remainingMs = root.resetMsFor(limitRow.window)
-        var leftText = leftPercent + "% left"
-        return remainingMs > 0 ? leftText + " · Resets in " + root.formatDuration(remainingMs) : leftText
-      }
-      color: root.dim
-      font.family: root.fontFamily
-      font.pixelSize: Style.font.caption
     }
 
     MouseArea {

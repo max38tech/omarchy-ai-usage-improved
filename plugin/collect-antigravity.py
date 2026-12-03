@@ -240,7 +240,8 @@ def collect_local(force=False):
             'todayTokensByModel': {model: sum(tokens.values()) for model, tokens in day_models[today].items()},
             'recentDays': [{'date': day, 'messageCount': day_tokens[day]} for day in recent],
             'modelUsage': {model: dict(tokens) for model, tokens in model_usage.items() if sum(tokens.values())},
-            'localStatsWarning': '; '.join(sorted(set(warnings))), 'recordedModelCalls': calls}
+            'localStatsWarning': '; '.join(sorted(set(warnings))), 'recordedModelCalls': calls,
+            '_day_models': day_models, '_today': today, '_recent': recent}
 
 
 class AccountError(Exception):
@@ -637,6 +638,86 @@ def collect_account():
             'limitsUpdatedAt': datetime.now(timezone.utc).isoformat()}
 
 
+def friendly_model_name(name):
+    clean = re.sub(r'^(?:Model\s+)?gemini-', 'Gemini ', name, flags=re.I)
+    clean = re.sub(r'-trial$', ' (Trial)', clean, flags=re.I)
+    clean = re.sub(r'-tiered$', ' (Tiered)', clean, flags=re.I)
+    clean = re.sub(r'-n$', ' (N)', clean, flags=re.I)
+    return clean
+
+
+def build_quota_groups(limits, day_models, model_usage, today, recent):
+    group_defs = [
+        {
+            'id': 'gemini',
+            'name': 'Gemini (Flash & Pro)',
+            'limit_match': lambda t: 'gemini' in t.lower() and 'argon' not in t.lower(),
+            'model_match': lambda m: 'gemini' in m.lower() and 'argon' not in m.lower()
+        },
+        {
+            'id': 'argon',
+            'name': 'Gemini 4 Argon',
+            'limit_match': lambda t: 'argon' in t.lower(),
+            'model_match': lambda m: 'argon' in m.lower()
+        },
+        {
+            'id': '3p',
+            'name': 'Claude and GPT models',
+            'limit_match': lambda t: 'claude' in t.lower() or 'gpt' in t.lower(),
+            'model_match': lambda m: 'claude' in m.lower() or 'gpt' in m.lower()
+        }
+    ]
+
+    model_stats = defaultdict(lambda: {'today': 0, 'week': 0, 'total': 0})
+    for m, counter in model_usage.items():
+        tokens = sum(counter.values()) if isinstance(counter, dict) else int(counter)
+        model_stats[m]['total'] = tokens
+
+    for d in recent:
+        for m, counter in day_models.get(d, {}).items():
+            tokens = sum(counter.values()) if isinstance(counter, dict) else int(counter)
+            model_stats[m]['week'] += tokens
+
+    for m, counter in day_models.get(today, {}).items():
+        tokens = sum(counter.values()) if isinstance(counter, dict) else int(counter)
+        model_stats[m]['today'] += tokens
+
+    quota_groups = []
+    for gdef in group_defs:
+        g_limits = []
+        for l in limits:
+            t = l.get('title', '') or l.get('label', '')
+            if gdef['limit_match'](t):
+                window_part = re.sub(r'^(?:Gemini|Gemini 4 Argon|Claude and GPT models)\s*·\s*', '', t)
+                g_limits.append({
+                    'label': window_part,
+                    'title': window_part,
+                    'percent': l.get('percent', 0.0),
+                    'resetsAt': l.get('resetsAt', '')
+                })
+
+        g_today = sum(v['today'] for m, v in model_stats.items() if gdef['model_match'](m))
+        g_week = sum(v['week'] for m, v in model_stats.items() if gdef['model_match'](m))
+        g_total = sum(v['total'] for m, v in model_stats.items() if gdef['model_match'](m))
+        g_models = [
+            {'name': friendly_model_name(m), 'total': v['total'], 'week': v['week'], 'today': v['today']}
+            for m, v in model_stats.items() if gdef['model_match'](m) and v['total'] > 0
+        ]
+        g_models.sort(key=lambda x: x['total'], reverse=True)
+
+        quota_groups.append({
+            'id': gdef['id'],
+            'name': gdef['name'],
+            'limits': g_limits,
+            'todayTokens': g_today,
+            'weekTokens': g_week,
+            'totalTokens': g_total,
+            'models': g_models
+        })
+
+    return quota_groups
+
+
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument('--force', action='store_true')
@@ -649,8 +730,8 @@ def main():
         old = read_json(USAGE, {})
         record = collect_local(force=args.force)
         # Carry the previous live limits through local-only updates and outages.
-        for key in ('limits', 'tierLabel', 'limitsUpdatedAt'):
-            record[key] = old.get(key, [] if key == 'limits' else '')
+        for key in ('limits', 'tierLabel', 'limitsUpdatedAt', 'quotaGroups'):
+            record[key] = old.get(key, [] if key in ('limits', 'quotaGroups') else '')
         if not args.local_only:
             try:
                 record.update(collect_account())
@@ -660,6 +741,16 @@ def main():
                 record['retryAdvised'] = 'connection failed' in record['authHelpText']
                 if record.get('limitsUpdatedAt'):
                     record['authHelpText'] += ' Showing limits last fetched at ' + record['limitsUpdatedAt'] + '.'
+        day_models = record.pop('_day_models', {})
+        today = record.pop('_today', '')
+        recent = record.pop('_recent', [])
+        record['quotaGroups'] = build_quota_groups(
+            record.get('limits', []),
+            day_models,
+            record.get('modelUsage', {}),
+            today,
+            recent
+        )
         record['ready'] = bool(record['recordedModelCalls'] or record['limits'])
         atomic_json(USAGE, record)
         print(json.dumps(record))
